@@ -1,20 +1,25 @@
+
 export const todayString = () => {
   const d = new Date();
 
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
 };
 
 export const addDays = (s, n) => {
   const d = new Date(`${s}T12:00:00`);
   d.setDate(d.getDate() + n);
 
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
 };
 
-export const weekday = (s) =>
+export const weekday = s =>
   new Date(`${s}T12:00:00`).getDay();
 
-export const formatDate = (s) =>
+export const formatDate = s =>
   new Date(`${s}T12:00:00`).toLocaleDateString("ja-JP", {
     month: "long",
     day: "numeric",
@@ -22,89 +27,105 @@ export const formatDate = (s) =>
   });
 
 export function isAvailable(task, date) {
-  // 勉強できない日が最優先
-  const excluded = (task.excluded_dates || []).includes(date);
-
-  if (excluded) {
+  if ((task.excluded_dates || []).includes(date)) {
     return false;
   }
 
-  // 曜日指定
   const dayMatch = (task.available_weekdays || []).includes(
     weekday(date)
   );
 
-  // 個別に追加した日付
   const dateMatch = (task.selected_dates || []).includes(date);
 
   return dayMatch || dateMatch;
 }
 
+/**
+ * 指定日以降の残りページを、学習可能日に均等配分する。
+ * この関数は予定を計算するだけで、データベースは変更しない。
+ */
 export function getPlan(task, fromDate = todayString()) {
-  const remaining = Math.max(
-    0,
-    Number(task.total_pages) - Number(task.current_page)
-  );
+  const total = Number(task.total_pages);
+  const current = Number(task.current_page);
 
-  if (!remaining) {
+  const remaining = Math.max(0, total - current);
+
+  if (
+    remaining === 0 ||
+    !task.deadline ||
+    task.deadline < fromDate
+  ) {
     return [];
   }
+
+  const firstDate =
+    fromDate > task.start_date ? fromDate : task.start_date;
 
   const days = [];
 
-  // 開始日から締切日までの学習可能日を取得
   for (
-    let d = fromDate, i = 0;
-    d <= task.deadline && i < 500;
-    d = addDays(d, 1), i++
+    let date = firstDate, i = 0;
+    date <= task.deadline && i < 1000;
+    date = addDays(date, 1), i++
   ) {
-    if (
-      d >= task.start_date &&
-      isAvailable(task, d)
-    ) {
-      days.push(d);
+    if (isAvailable(task, date)) {
+      days.push(date);
     }
   }
 
-  // 学習可能日がない場合
-  if (!days.length) {
+  if (days.length === 0) {
     return [];
   }
 
-  // 残りページを均等に配分
   const base = Math.floor(remaining / days.length);
   const extra = remaining % days.length;
 
-  let cursor = Number(task.current_page) + 1;
+  let cursor = current + 1;
 
-  return days
-    .map((date, index) => {
-      const count = base + (index < extra ? 1 : 0);
+  return days.map((date, index) => {
+    const count = base + (index < extra ? 1 : 0);
 
-      const start = cursor;
-      const end = cursor + count - 1;
+    const start = cursor;
+    const end = cursor + count - 1;
 
-      cursor += count;
+    cursor += count;
 
-      return count > 0
-        ? {
-            date,
-            start,
-            end,
-            pages: count
-          }
-        : null;
-    })
-    .filter(Boolean);
+    return {
+      date,
+      start,
+      end,
+      pages: count
+    };
+  }).filter(item => item.pages > 0);
 }
 
-export function getTasksForDate(tasks, date) {
-  return tasks.flatMap(task =>
-    getPlan(task, todayString())
-      .filter(item => item.date === date)
-      .map(item => ({
-        ...item,
-        task
-      }))
+/**
+ * データベースに保存した日別予定を、画面表示用の形式に変換する。
+ */
+export function getTasksForDate(tasks, dailyPlans, date) {
+  const taskMap = new Map(
+    tasks.map(task => [task.id, task])
   );
+
+  return dailyPlans
+    .filter(plan => plan.plan_date === date)
+    .map(plan => {
+      const task = taskMap.get(plan.task_id);
+
+      if (!task) {
+        return null;
+      }
+
+      return {
+        date: plan.plan_date,
+        start: Number(plan.start_page),
+        end: Number(plan.end_page),
+        pages:
+          Number(plan.end_page) -
+          Number(plan.start_page) +
+          1,
+        task
+      };
+    })
+    .filter(Boolean);
 }
