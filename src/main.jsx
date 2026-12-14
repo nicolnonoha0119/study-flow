@@ -87,11 +87,11 @@ function App() {
   /**
    * タスクと日別予定を読み込む。
    *
-   * 今日以降の予定が前日以前に作成されていた場合だけ、
-   * 今日を起点に予定を再計算する。
+   * 今日の予定がすでに作成されている場合は、
+   * その日の範囲を変更しない。
    *
    * forceTaskIds に含まれるタスクは、
-   * 設定変更後などに予定を強制的に作り直す。
+   * 編集後に予定を作り直す。
    */
   async function loadTasks({ forceTaskIds = [] } = {}) {
     if (!session?.user) return;
@@ -129,7 +129,6 @@ function App() {
     }
 
     const currentPlans = planData || [];
-
     const forceSet = new Set(forceTaskIds);
 
     for (const task of currentTasks) {
@@ -143,7 +142,7 @@ function App() {
         plan => plan.generated_on === currentDate
       );
 
-      // 今日すでに作成済みなら、範囲を変更しない
+      // 今日すでに作成済みなら範囲を変更しない
       if (
         alreadyGeneratedToday &&
         !forceSet.has(task.id)
@@ -369,7 +368,7 @@ function App() {
     if (error) {
       setError(error.message);
     } else {
-      // 通常の読み込みなので、今日作成済みの予定は維持される
+      // 今日作成済みの予定は維持される
       await loadTasks();
     }
   }
@@ -440,11 +439,23 @@ function App() {
     setError("");
   }
 
-  const todayTasks = useMemo(
+  // 今日に割り当てられた全予定
+  const plannedTodayTasks = useMemo(
     () => getTasksForDate(tasks, dailyPlans, today),
     [tasks, dailyPlans, today]
   );
 
+  // 今日の範囲を完了した教材は今日のタスクから非表示
+  const todayTasks = useMemo(
+    () =>
+      plannedTodayTasks.filter(
+        item =>
+          Number(item.task.current_page) < Number(item.end)
+      ),
+    [plannedTodayTasks]
+  );
+
+  // カレンダーで選択した日の予定
   const selectedTasks = useMemo(
     () => getTasksForDate(tasks, dailyPlans, selectedDate),
     [tasks, dailyPlans, selectedDate]
@@ -476,7 +487,8 @@ function App() {
     }, {});
   }, [tasks]);
 
-  const totalToday = todayTasks.reduce(
+  // 完了済みのものも含めた今日の予定ページ数
+  const totalToday = plannedTodayTasks.reduce(
     (n, item) => n + item.pages,
     0
   );
@@ -660,7 +672,10 @@ function App() {
             {todayTasks.length === 0 ? (
               <div className="empty">
                 <h3>今日のタスクはありません</h3>
-                <p>タスクを追加するか、日別一覧から予定を確認できます。</p>
+                <p>
+                  今日の予定をすべて完了したか、
+                  今日の学習予定が登録されていません。
+                </p>
                 <button className="primary" onClick={openNew}>
                   タスクを追加
                 </button>
@@ -981,7 +996,7 @@ function App() {
               <div>
                 <h2>日付を選択</h2>
                 <p className="muted">
-                  カレンダーから予定を確認できます。
+                  カレンダーから日ごとの予定と進捗を確認できます。
                 </p>
               </div>
 
@@ -1125,16 +1140,27 @@ function TaskCard({ item, onProgress, onEdit, onDelete }) {
     setPageValue(String(task.current_page));
   }, [task.current_page]);
 
-  const percent = Math.round(
-    Number(task.current_page) / Number(task.total_pages) * 100
+  // 今日・選択日の予定範囲のうち完了したページ数
+  const completedPages = Math.min(
+    pages,
+    Math.max(
+      0,
+      Number(task.current_page) - start + 1
+    )
   );
+
+  // 予定範囲に対する進捗率
+  const rangePercent =
+    pages > 0
+      ? Math.round(completedPages / pages * 100)
+      : 0;
 
   return (
     <article className="task-card">
       <div className="task-main">
         <div className="task-meta">
           <span>{task.subject}</span>
-          <span>残り {task.total_pages - task.current_page} ページ</span>
+          <span>今日・選択日の予定</span>
         </div>
 
         <h3>{task.title}</h3>
@@ -1144,16 +1170,20 @@ function TaskCard({ item, onProgress, onEdit, onDelete }) {
         )}
 
         <p className="range">
-          予定範囲：P.{start}〜{end}（{pages}ページ）
+          予定範囲：P.{start}〜{end}
+        </p>
+
+        <p className="range">
+          完了ページ：{completedPages} / {pages}ページ
         </p>
 
         <div className="progress-track">
-          <div style={{ width: `${percent}%` }} />
+          <div style={{ width: `${rangePercent}%` }} />
         </div>
 
         <div className="progress-label">
-          <span>全体の進捗</span>
-          <b>{percent}%</b>
+          <span>予定範囲の進捗</span>
+          <b>{rangePercent}%</b>
         </div>
       </div>
 
