@@ -32,7 +32,7 @@ function App(){
   async function loadTasks(){
     if(!session?.user) return;
     setLoading(true);
-    const {data,error} = await supabase.from("study_tasks").select("*").order("created_at",{ascending:true});
+    const {data,error} = await supabase.from("sf_tasks").select("*").order("created_at",{ascending:true});
     if(error) setError(error.message); else setTasks(data || []);
     setLoading(false);
   }
