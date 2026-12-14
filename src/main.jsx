@@ -1,9 +1,11 @@
+
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { supabase, isSupabaseConfigured } from "./supabase";
 import {
   addDays,
   formatDate,
+  getPlan,
   getTasksForDate,
   todayString
 } from "./planner";
@@ -32,7 +34,10 @@ function App() {
   const [authMessage, setAuthMessage] = useState("");
 
   const [tasks, setTasks] = useState([]);
+  const [dailyPlans, setDailyPlans] = useState([]);
+
   const [tab, setTab] = useState("today");
+  const [today, setToday] = useState(todayString());
   const [selectedDate, setSelectedDate] = useState(todayString());
 
   const [form, setForm] = useState(blankForm());
@@ -42,6 +47,26 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // 日付が変わったことを検知する
+  useEffect(() => {
+    const checkDate = () => {
+      const current = todayString();
+
+      setToday(previous =>
+        previous === current ? previous : current
+      );
+    };
+
+    const timer = setInterval(checkDate, 30000);
+
+    window.addEventListener("focus", checkDate);
+
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", checkDate);
+    };
+  }, []);
 
   useEffect(() => {
     if (!supabase) return;
@@ -59,28 +84,133 @@ function App() {
     return () => subscription.unsubscribe();
   }, []);
 
-  async function loadTasks() {
+  /**
+   * タスクと日別予定を読み込む。
+   *
+   * 今日以降の予定が前日以前に作成されていた場合だけ、
+   * 今日を起点に予定を再計算する。
+   *
+   * forceTaskIds に含まれるタスクは、
+   * 設定変更後などに予定を強制的に作り直す。
+   */
+  async function loadTasks({ forceTaskIds = [] } = {}) {
     if (!session?.user) return;
 
     setLoading(true);
+    setError("");
 
-    const { data, error } = await supabase
+    const currentDate = todayString();
+
+    const { data: taskData, error: taskError } = await supabase
       .from("sf_tasks")
       .select("*")
       .order("created_at", { ascending: true });
 
-    if (error) {
-      setError(error.message);
-    } else {
-      setTasks(data || []);
+    if (taskError) {
+      setError(taskError.message);
+      setLoading(false);
+      return;
     }
 
+    const currentTasks = taskData || [];
+
+    const { data: planData, error: planError } = await supabase
+      .from("sf_daily_plans")
+      .select("*");
+
+    if (planError) {
+      setError(
+        "日別予定の読み込みに失敗しました。Supabaseのテーブル設定を確認してください。\n" +
+        planError.message
+      );
+      setTasks(currentTasks);
+      setLoading(false);
+      return;
+    }
+
+    const currentPlans = planData || [];
+
+    const forceSet = new Set(forceTaskIds);
+
+    for (const task of currentTasks) {
+      const futurePlans = currentPlans.filter(
+        plan =>
+          plan.task_id === task.id &&
+          plan.plan_date >= currentDate
+      );
+
+      const alreadyGeneratedToday = futurePlans.some(
+        plan => plan.generated_on === currentDate
+      );
+
+      // 今日すでに作成済みなら、範囲を変更しない
+      if (
+        alreadyGeneratedToday &&
+        !forceSet.has(task.id)
+      ) {
+        continue;
+      }
+
+      // 今日以降の古い予定だけを削除
+      const { error: deleteError } = await supabase
+        .from("sf_daily_plans")
+        .delete()
+        .eq("task_id", task.id)
+        .gte("plan_date", currentDate);
+
+      if (deleteError) {
+        setError(deleteError.message);
+        setLoading(false);
+        return;
+      }
+
+      // 今日から先の予定を新しく計算
+      const newPlans = getPlan(task, currentDate);
+
+      if (newPlans.length > 0) {
+        const rows = newPlans.map(item => ({
+          task_id: task.id,
+          user_id: session.user.id,
+          plan_date: item.date,
+          start_page: item.start,
+          end_page: item.end,
+          generated_on: currentDate
+        }));
+
+        const { error: insertError } = await supabase
+          .from("sf_daily_plans")
+          .insert(rows);
+
+        if (insertError) {
+          setError(insertError.message);
+          setLoading(false);
+          return;
+        }
+      }
+    }
+
+    // 保存後の日別予定を再取得
+    const { data: updatedPlans, error: updatedPlanError } =
+      await supabase
+        .from("sf_daily_plans")
+        .select("*");
+
+    if (updatedPlanError) {
+      setError(updatedPlanError.message);
+      setLoading(false);
+      return;
+    }
+
+    setTasks(currentTasks);
+    setDailyPlans(updatedPlans || []);
     setLoading(false);
   }
 
   useEffect(() => {
-    loadTasks();
-  }, [session?.user?.id]);
+    if (session?.user?.id) {
+      loadTasks();
+    }
+  }, [session?.user?.id, today]);
 
   async function authenticate(e) {
     e.preventDefault();
@@ -105,6 +235,7 @@ function App() {
   async function signOut() {
     await supabase.auth.signOut();
     setTasks([]);
+    setDailyPlans([]);
   }
 
   function openNew() {
@@ -182,34 +313,52 @@ function App() {
       excluded_dates: form.excluded_dates
     };
 
-    const query = editing
-      ? supabase
-          .from("sf_tasks")
-          .update(payload)
-          .eq("id", editing)
-      : supabase
-          .from("sf_tasks")
-          .insert({
-            ...payload,
-            user_id: session.user.id
-          });
+    let taskId = editing;
 
-    const { error } = await query;
+    if (editing) {
+      const { error } = await supabase
+        .from("sf_tasks")
+        .update(payload)
+        .eq("id", editing);
 
-    if (error) {
-      setError(error.message);
+      if (error) {
+        return setError(error.message);
+      }
     } else {
-      await loadTasks();
-      setTab("today");
-      setEditing(null);
-      setForm(blankForm());
+      const { data, error } = await supabase
+        .from("sf_tasks")
+        .insert({
+          ...payload,
+          user_id: session.user.id
+        })
+        .select("id")
+        .single();
+
+      if (error) {
+        return setError(error.message);
+      }
+
+      taskId = data.id;
     }
+
+    await loadTasks({ forceTaskIds: [taskId] });
+
+    setTab("today");
+    setEditing(null);
+    setForm(blankForm());
   }
 
+  /**
+   * 進捗の保存。
+   * 今日の予定範囲は再計算しない。
+   */
   async function updateProgress(task, value) {
     const page = Math.max(
       0,
-      Math.min(task.total_pages, Number(value) || 0)
+      Math.min(
+        Number(task.total_pages),
+        Number(value) || 0
+      )
     );
 
     const { error } = await supabase
@@ -220,6 +369,7 @@ function App() {
     if (error) {
       setError(error.message);
     } else {
+      // 通常の読み込みなので、今日作成済みの予定は維持される
       await loadTasks();
     }
   }
@@ -291,13 +441,13 @@ function App() {
   }
 
   const todayTasks = useMemo(
-    () => getTasksForDate(tasks, todayString()),
-    [tasks]
+    () => getTasksForDate(tasks, dailyPlans, today),
+    [tasks, dailyPlans, today]
   );
 
   const selectedTasks = useMemo(
-    () => getTasksForDate(tasks, selectedDate),
-    [tasks, selectedDate]
+    () => getTasksForDate(tasks, dailyPlans, selectedDate),
+    [tasks, dailyPlans, selectedDate]
   );
 
   const groupedTodayTasks = useMemo(() => {
@@ -441,7 +591,7 @@ function App() {
                     ? "タスク一覧"
                     : "日別一覧"}
             </h1>
-            <p className="muted">{formatDate(todayString())}</p>
+            <p className="muted">{formatDate(today)}</p>
           </div>
 
           {tab !== "manage" && (
@@ -806,7 +956,7 @@ function App() {
               <div className="form-note">
                 選択した曜日・追加日を学習日として、勉強できない日を除いた
                 日程に残りのページを均等に割り振ります。
-                進捗を更新すると、これからの日程を再計算します。
+                進捗を入力しても当日の予定範囲は変わらず、翌日に再計算されます。
               </div>
 
               <div className="form-actions">
@@ -853,11 +1003,11 @@ function App() {
                     key={d}
                     className={`cal-day ${
                       d === selectedDate ? "active" : ""
-                    } ${d === todayString() ? "today" : ""}`}
+                    } ${d === today ? "today" : ""}`}
                     onClick={() => setSelectedDate(d)}
                   >
                     <span>{Number(d.slice(-2))}</span>
-                    {getTasksForDate(tasks, d).length > 0 && <i />}
+                    {getTasksForDate(tasks, dailyPlans, d).length > 0 && <i />}
                   </button>
                 ) : (
                   <div key={`blank-${i}`} className="cal-day blank" />
