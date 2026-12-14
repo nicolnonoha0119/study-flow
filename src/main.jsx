@@ -1,4 +1,3 @@
-
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { supabase, isSupabaseConfigured } from "./supabase";
@@ -15,6 +14,7 @@ const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
 const blankForm = () => ({
   title: "",
   subject: "数学",
+  description: "",
   total_pages: "",
   current_page: "0",
   start_date: todayString(),
@@ -30,12 +30,15 @@ function App() {
   const [password, setPassword] = useState("");
   const [authMode, setAuthMode] = useState("login");
   const [authMessage, setAuthMessage] = useState("");
+
   const [tasks, setTasks] = useState([]);
   const [tab, setTab] = useState("today");
   const [selectedDate, setSelectedDate] = useState(todayString());
+
   const [form, setForm] = useState(blankForm());
   const [dateToAdd, setDateToAdd] = useState(todayString());
   const [dateToExclude, setDateToExclude] = useState(todayString());
+
   const [editing, setEditing] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -118,10 +121,9 @@ function App() {
 
     setForm({
       ...task,
+      description: task.description || "",
       total_pages: String(task.total_pages),
       current_page: String(task.current_page),
-      start_date: task.start_date,
-      deadline: task.deadline,
       available_weekdays: task.available_weekdays || [],
       selected_dates: task.selected_dates || [],
       excluded_dates: task.excluded_dates || []
@@ -170,6 +172,7 @@ function App() {
     const payload = {
       title: form.title.trim(),
       subject: form.subject.trim() || "その他",
+      description: form.description || "",
       total_pages: total,
       current_page: current,
       start_date: form.start_date,
@@ -310,13 +313,26 @@ function App() {
     }, {});
   }, [todayTasks]);
 
+  const groupedAllTasks = useMemo(() => {
+    return tasks.reduce((groups, task) => {
+      const subject = task.subject || "その他";
+
+      if (!groups[subject]) {
+        groups[subject] = [];
+      }
+
+      groups[subject].push(task);
+      return groups;
+    }, {});
+  }, [tasks]);
+
   const totalToday = todayTasks.reduce(
     (n, item) => n + item.pages,
     0
   );
 
   const completedCount = tasks.filter(
-    t => t.current_page >= t.total_pages
+    t => Number(t.current_page) >= Number(t.total_pages)
   ).length;
 
   if (!isSupabaseConfigured) {
@@ -330,7 +346,7 @@ function App() {
             <li>Supabaseでプロジェクトを作成</li>
             <li>プロジェクトのURLとanon keyを取得</li>
             <li><code>.env.example</code>を複製して<code>.env</code>にし、値を設定</li>
-            <li>Supabase SQL Editorで同梱の<code>supabase.sql</code>を実行</li>
+            <li>Supabase SQL EditorでSQLを実行</li>
           </ol>
           <p className="muted">詳しい手順はREADME.mdに記載しています。</p>
         </div>
@@ -421,7 +437,9 @@ function App() {
                   ? editing
                     ? "タスクを編集"
                     : "タスクを追加"
-                  : "日別一覧"}
+                  : tab === "list"
+                    ? "タスク一覧"
+                    : "日別一覧"}
             </h1>
             <p className="muted">{formatDate(todayString())}</p>
           </div>
@@ -442,10 +460,18 @@ function App() {
           </button>
 
           <button
+            className={tab === "list" ? "selected" : ""}
+            onClick={() => setTab("list")}
+          >
+            タスク一覧
+          </button>
+
+          <button
             className={tab === "manage" ? "selected" : ""}
             onClick={() => {
               setEditing(null);
               setForm(blankForm());
+              setError("");
               setTab("manage");
             }}
           >
@@ -461,6 +487,8 @@ function App() {
         </nav>
 
         {error && <div className="error">{error}</div>}
+
+        {loading && <p>読み込み中...</p>}
 
         {tab === "today" && (
           <section>
@@ -479,9 +507,7 @@ function App() {
               </div>
             </div>
 
-            {loading ? (
-              <p>読み込み中...</p>
-            ) : todayTasks.length === 0 ? (
+            {todayTasks.length === 0 ? (
               <div className="empty">
                 <h3>今日のタスクはありません</h3>
                 <p>タスクを追加するか、日別一覧から予定を確認できます。</p>
@@ -499,6 +525,52 @@ function App() {
                         key={item.task.id}
                         item={item}
                         onProgress={updateProgress}
+                        onEdit={openEdit}
+                        onDelete={deleteTask}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))
+            )}
+          </section>
+        )}
+
+        {tab === "list" && (
+          <section>
+            <div className="summary">
+              <div>
+                <span>登録タスク</span>
+                <strong>{tasks.length}<small> 件</small></strong>
+              </div>
+              <div>
+                <span>完了した教材</span>
+                <strong>{completedCount}<small> 件</small></strong>
+              </div>
+              <div>
+                <span>進行中の教材</span>
+                <strong>{tasks.length - completedCount}<small> 件</small></strong>
+              </div>
+            </div>
+
+            {tasks.length === 0 ? (
+              <div className="empty">
+                <h3>タスクがまだありません</h3>
+                <p>教材や学習タスクを登録してみましょう。</p>
+                <button className="primary" onClick={openNew}>
+                  ＋ タスクを追加
+                </button>
+              </div>
+            ) : (
+              Object.entries(groupedAllTasks).map(([subject, items]) => (
+                <section className="subject-group" key={subject}>
+                  <h2>{subject}</h2>
+
+                  <div className="task-list">
+                    {items.map(task => (
+                      <TaskListCard
+                        key={task.id}
+                        task={task}
                         onEdit={openEdit}
                         onDelete={deleteTask}
                       />
@@ -540,7 +612,7 @@ function App() {
                 </label>
 
                 <label>
-                  総ページ数
+                  総ページ数・問題数
                   <input
                     type="number"
                     min="1"
@@ -555,7 +627,7 @@ function App() {
                 </label>
 
                 <label>
-                  現在のページ数
+                  現在のページ数・問題数
                   <input
                     type="number"
                     min="0"
@@ -593,6 +665,19 @@ function App() {
                       ...form,
                       deadline: e.target.value
                     })}
+                  />
+                </label>
+
+                <label className="wide">
+                  タスクの説明
+                  <textarea
+                    rows="4"
+                    value={form.description}
+                    onChange={e => setForm({
+                      ...form,
+                      description: e.target.value
+                    })}
+                    placeholder="例：積分を優先して進める。間違えた問題には印をつける。"
                   />
                 </label>
               </div>
@@ -669,15 +754,15 @@ function App() {
               </div>
 
               <div className="choice-section">
-                <h3>③ 学習しない日を個別に除外</h3>
+                <h3>③ 勉強できない日を登録</h3>
                 <p className="muted">
-                  選択した曜日に当てはまっていても、この日は休みにできます。
-                  除外日は個別の追加日よりも優先されます。
+                  登録した日は学習予定から除外されます。
+                  曜日指定や個別追加日よりも、除外日の設定が優先されます。
                 </p>
 
                 <div className="date-add">
                   <input
-                    aria-label="除外する日付"
+                    aria-label="勉強できない日"
                     type="date"
                     min={form.start_date}
                     max={form.deadline}
@@ -689,7 +774,7 @@ function App() {
                     className="secondary"
                     onClick={addExcludedDate}
                   >
-                    除外日を追加
+                    勉強できない日を追加
                   </button>
                 </div>
 
@@ -714,13 +799,13 @@ function App() {
                     ))}
                   </div>
                 ) : (
-                  <p className="subtle">除外日はまだ設定されていません。</p>
+                  <p className="subtle">勉強できない日は登録されていません。</p>
                 )}
               </div>
 
               <div className="form-note">
-                選択した曜日・追加日を学習日として、除外日を除いた日程に
-                残りページを均等に割り振ります。
+                選択した曜日・追加日を学習日として、勉強できない日を除いた
+                日程に残りのページを均等に割り振ります。
                 進捗を更新すると、これからの日程を再計算します。
               </div>
 
@@ -728,7 +813,7 @@ function App() {
                 <button
                   type="button"
                   className="secondary"
-                  onClick={() => setTab("today")}
+                  onClick={() => setTab("list")}
                 >
                   キャンセル
                 </button>
@@ -808,6 +893,60 @@ function App() {
   );
 }
 
+function TaskListCard({ task, onEdit, onDelete }) {
+  const percent = Math.round(
+    Number(task.current_page) / Number(task.total_pages) * 100
+  );
+
+  const completed = Number(task.current_page) >= Number(task.total_pages);
+
+  return (
+    <article className="task-card">
+      <div className="task-main">
+        <div className="task-meta">
+          <span>{task.subject}</span>
+          <span>{completed ? "完了" : "進行中"}</span>
+        </div>
+
+        <h3>{task.title}</h3>
+
+        {task.description ? (
+          <p className="task-description">{task.description}</p>
+        ) : (
+          <p className="subtle">説明はまだ登録されていません。</p>
+        )}
+
+        <p className="range">
+          進捗：{task.current_page} / {task.total_pages}
+        </p>
+
+        <p className="range">
+          期限：{formatDate(task.deadline)}
+        </p>
+
+        <div className="progress-track">
+          <div style={{ width: `${percent}%` }} />
+        </div>
+
+        <div className="progress-label">
+          <span>全体の進捗</span>
+          <b>{percent}%</b>
+        </div>
+      </div>
+
+      <div className="card-actions">
+        <button onClick={() => onEdit(task)}>編集</button>
+        <button
+          className="danger-text"
+          onClick={() => onDelete(task)}
+        >
+          削除
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function calendarCells(date) {
   const [y, m] = date.split("-").map(Number);
   const first = new Date(y, m - 1, 1).getDay();
@@ -837,7 +976,7 @@ function TaskCard({ item, onProgress, onEdit, onDelete }) {
   }, [task.current_page]);
 
   const percent = Math.round(
-    task.current_page / task.total_pages * 100
+    Number(task.current_page) / Number(task.total_pages) * 100
   );
 
   return (
@@ -849,6 +988,10 @@ function TaskCard({ item, onProgress, onEdit, onDelete }) {
         </div>
 
         <h3>{task.title}</h3>
+
+        {task.description && (
+          <p className="task-description">{task.description}</p>
+        )}
 
         <p className="range">
           予定範囲：P.{start}〜{end}（{pages}ページ）
@@ -874,7 +1017,7 @@ function TaskCard({ item, onProgress, onEdit, onDelete }) {
             value={pageValue}
             onChange={e => setPageValue(e.target.value)}
             onBlur={() => {
-              if (Number(pageValue) !== task.current_page) {
+              if (Number(pageValue) !== Number(task.current_page)) {
                 onProgress(task, pageValue);
               }
             }}
